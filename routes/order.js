@@ -12,6 +12,7 @@ import {
     updateCheckoutDetails, 
     initiateCheckout,
     getCheckoutData,
+    completedOrder,
     initiateProjectPayment
 } from '../controllers/order.js'
 
@@ -20,7 +21,7 @@ import {
 const router = express.Router();
 
 
-
+router.get("/order/reference/:paymentReference", protect, completedOrder);
 router.post('/preorder', protect, createPreOrder ); 
 router.post('/buy_now', protect, createBuyNowPreOrder);
 router.get("/getOrders/:seller", protect,getOrdersBySellerId);

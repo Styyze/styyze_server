@@ -32,6 +32,8 @@ const shippingAddressSchema = new mongoose.Schema(
     addressLine1: { type: String, required: true },
     addressLine2: String,
     city: { type: String, required: true },
+    // NEW: checkout collects `state`; `region` is kept for older orders
+    state: String,
     region: String,
     postalCode: String,
     country: { type: String, default: 'Ghana' }
@@ -41,16 +43,24 @@ const shippingAddressSchema = new mongoose.Schema(
 
 const OrderSchema = new mongoose.Schema(
   {
+    
+    preorderId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'PreOrder'
+    },
+
     buyerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true
     },
+
    sellerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true
     },
+
     items: {
       type: [orderItemSchema],
       required: true,
@@ -72,14 +82,12 @@ const OrderSchema = new mongoose.Schema(
       required: true
     },
 
-    // Payment Provider (Gateway)
     paymentProvider: {
       type: String,
       enum: ['stripe', 'paypal', 'flutterwave', 'paystack'],
       required: true
     },
 
-    // Optional payment type
     paymentType: {
       type: String,
       enum: ['card', 'momo', 'bank_transfer', 'wallet']
@@ -108,5 +116,14 @@ const OrderSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+
+OrderSchema.index(
+  { preorderId: 1, sellerId: 1 },
+  { unique: true, partialFilterExpression: { preorderId: { $exists: true } } }
+);
+
+OrderSchema.index({ sellerId: 1, createdAt: -1 });
+OrderSchema.index({ buyerId: 1, createdAt: -1 });
 
 export default mongoose.model('Order', OrderSchema);

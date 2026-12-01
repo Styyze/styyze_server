@@ -13,6 +13,12 @@ const CheckoutSessionSchema = new mongoose.Schema({
     required: false
   },
 
+  houseId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'House',
+    required: false
+  },
+
   paymentProvider: {
     type: String,
     default: "paystack"
@@ -38,6 +44,23 @@ const CheckoutSessionSchema = new mongoose.Schema({
   amountInKobo: {
     type: Number,
     required: true
+  },
+
+  
+  currency: {
+    type: String,
+    default: 'NGN'
+  },
+
+  
+  platformFeeInKobo: {
+    type: Number,
+    default: 0
+  },
+
+  feeRate: {
+    type: Number,
+    default: null
   },
 
   gatewayResponse: Object

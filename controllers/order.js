@@ -3,7 +3,7 @@ import CheckoutSession from '../models/CheckoutSession.js';
 import CheckoutDetails from '../models/CheckoutDetails.js';
 import PreOrder from '../models/PreOrder.js';
 import Cart from '../models/Cart.js';
-import CompletedOrder from '../models/CompletedOrder.js';
+import Order from '../models/Order.js'; 
 import mongoose from 'mongoose';
 import crypto from 'crypto';
 import axios from "axios";
@@ -11,6 +11,40 @@ import asyncHandler from 'express-async-handler';
 import Project from '../models/Project.js';
 import House from '../models/House.js';
 import Quote from '../models/Quote.js';
+
+
+
+const getPlatformFeeRate = () =>
+  Number(process.env.PAYSTACK_PLATFORM_PERCENTAGE_CHARGE || 0.07);
+
+const calculatePlatformFee = (house, amount) => {
+  return Math.round(amount * getPlatformFeeRate() * 100) / 100;
+};
+
+
+const mixedSellersResponse = (orderItems) => {
+  const groups = new Map();
+
+  for (const item of orderItems) {
+    const key = item.sellerId.toString();
+
+    if (!groups.has(key)) {
+      groups.set(key, []);
+    }
+
+    groups.get(key).push(item.productId.toString());
+  }
+
+  if (groups.size <= 1) return null;
+
+  return {
+    success: false,
+    code: "MULTIPLE_SELLERS",
+    message: "Items from different sellers must be checked out separately.",
+    groups: [...groups].map(([sellerId, productIds]) => ({ sellerId, productIds }))
+  };
+};
+
 
 // Create check-out details
 export const createCheckoutDetails = async (req, res) => {
@@ -74,7 +108,6 @@ export const createCheckoutDetails = async (req, res) => {
 
   }
 };
-//update checkout details
 export const updateCheckoutDetails = async (req, res) => {
 
   try {
@@ -171,7 +204,8 @@ export const getOrdersBySellerId = async (req, res) => {
 
     const sellerObjectId = new mongoose.Types.ObjectId(seller);
 
-    const orders = await CompletedOrder.aggregate([
+    // CHANGED: reads Order (the model the payment flow now writes to)
+    const orders = await Order.aggregate([
       // Only orders containing this seller
       {
         $match: {
@@ -241,7 +275,8 @@ export const getOrdersByBuyerId = async (req, res) => {
     }
 
     //  Fetch buyer's orders
-    const orders = await CompletedOrder.find({
+    // CHANGED: reads Order (the model the payment flow now writes to)
+    const orders = await Order.find({
       buyerId: buyer
     })
       .sort({ createdAt: -1 });
@@ -402,6 +437,13 @@ export const createBuyNowPreOrder = async (req, res) => {
       });
     }
 
+    // NEW: one preorder = one seller = one payment
+    const mixed = mixedSellersResponse(orderItems);
+
+    if (mixed) {
+      return res.status(409).json(mixed);
+    }
+
     const preorder = await PreOrder.create({
       buyerId,
       items: orderItems,
@@ -516,6 +558,13 @@ export const createPreOrder = async (req, res) => {
       });
     }
 
+    // NEW: one preorder = one seller = one payment
+    const mixed = mixedSellersResponse(orderItems);
+
+    if (mixed) {
+      return res.status(409).json(mixed);
+    }
+
     // Create PreOrder snapshot
     const preorder = await PreOrder.create({
       buyerId,
@@ -540,6 +589,8 @@ export const createPreOrder = async (req, res) => {
   }
 };
 // Initiate payment
+// CHANGED: the payment is now split to the seller's House (subaccount + platform fee),
+// and the session stores the House and fee so the ledger can record them.
 export const initiateCheckout = async (req, res) => {
   try {
     const { preorderId, email } = req.body;
@@ -590,30 +641,56 @@ export const initiateCheckout = async (req, res) => {
 
     }
 
+    // NEW: the payment goes to one House
+    const sellerIds = [...new Set(preorder.items.map((item) => item.sellerId.toString()))];
+
+    if (sellerIds.length !== 1) {
+      return res.status(409).json({
+        success: false,
+        code: "MULTIPLE_SELLERS",
+        message: "Items from different sellers must be checked out separately."
+      });
+    }
+
+    // products store the seller's user id, so find the House by its owner
+    const house = await House.findOne({ ownerId: sellerIds[0] });
+
+    if (!house) {
+      return res.status(404).json({
+        success: false,
+        message: "Seller's House not found"
+      });
+    }
+
+    if (!house.isVerified || house.subaccountStatus !== 'created' || !house.subaccountCode) {
+      return res.status(422).json({
+        success: false,
+        message: "This seller is not set up to receive payments yet"
+      });
+    }
+
     // Update status only if not already started
+    // (moved below the checks above, so a rejected checkout does not lock the preorder)
     if (preorder.status !== "payment-started") {
       preorder.status = "payment-started";
       await preorder.save();
-
-
-
-
-
-
-
-      
     }
 
     const paymentReference = crypto.randomUUID();
+    const customerEmail = email || req.user.email;
+    const amountInKobo = Math.round(preorder.totalAmount * 100);
+    const platformFee = calculatePlatformFee(house, preorder.totalAmount);
 
     const session = await CheckoutSession.create({
       preorderId,
+      houseId: house._id,
       paymentReference,
       paymentStatus: "pending",
-      totalAmount: preorder.totalAmount,
       currency: preorder.currency,
-      email: email,
-      amountInKobo: preorder.totalAmount * 100,
+      email: customerEmail,
+      amountInKobo,
+      platformFeeInKobo: Math.round(platformFee * 100),
+      feeRate: getPlatformFeeRate(),
       paymentProvider: "paystack"
     });
 
@@ -621,10 +698,20 @@ export const initiateCheckout = async (req, res) => {
     const paystackResponse = await axios.post(
       "https://api.paystack.co/transaction/initialize",
       {
-        email: email,
-        amount: preorder.totalAmount * 100,
+        email: customerEmail,
+        amount: amountInKobo,
+        currency: preorder.currency,
         reference: paymentReference,
-        callback_url: "https://styyze.vercel.app/marketplace/payment-success"
+        subaccount: house.subaccountCode,
+        transaction_charge: Math.round(platformFee * 100),
+        bearer: "subaccount",
+        metadata: {
+          type: "order",
+          preorderId: preorder._id.toString(),
+          houseId: house._id.toString(),
+          buyerId: buyerId.toString()
+        },
+        callback_url: `${process.env.FRONTEND_URL || "https://styyze.vercel.app"}/marketplace/payment-success?type=order&preorderId=${preorder._id}`
       },
       {
         headers: {
@@ -651,26 +738,19 @@ export const initiateCheckout = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: error.message
+      message: error?.response?.data?.message || error.message
     });
   }
 };
 
 // intiate payment for project
 
-
-// Central fee calculation helper (Brief section 2.2)
-const calculatePlatformFee = (house, amount) => {
-  const percentage = process.env.PAYSTACK_PLATFORM_PERCENTAGE_CHARGE || 0.07;
-  return Math.round(amount * percentage * 100) / 100;
-};
-
 export const initiateProjectPayment = async (req, res) => {
   try {
     const { projectId } = req.params;
     const { email } = req.body;
     const buyerId = req.user.id;
-console.log("received!");
+
     // Validate IDs
     if (
       !mongoose.Types.ObjectId.isValid(projectId) ||
@@ -709,7 +789,7 @@ console.log("received!");
 
     if (project.pricing && project.pricing.amount) {
       amount = project.pricing.amount;
-      currency = project.pricing.currency || 'GHS';
+      currency = project.pricing.currency || 'NGN';
     } else {
       const quote = await Quote.findOne({ projectId: project._id, status: 'accepted' });
       if (!quote) {
@@ -729,7 +809,9 @@ console.log("received!");
       });
     }
 
-    const house = await House.findById(project.houseId);
+    // CHANGED: Project.houseId is the owner's user id, so find the House by its owner
+    // (House.findById(project.houseId) never matched)
+    const house = await House.findOne({ ownerId: project.houseId });
     if (!house) {
       return res.status(404).json({
         success: false,
@@ -749,22 +831,24 @@ console.log("received!");
     const amountInSubunits = Math.round(amount * 100);
 
     // Create checkout session for verification mapping
+    // CHANGED: stores the House and fee for the ledger (totalAmount is not a field
+    // on CheckoutSession, so it is no longer passed)
     const session = await CheckoutSession.create({
       projectId,
+      houseId: house._id,
       paymentReference,
       paymentStatus: "pending",
-      totalAmount: amount,
       currency: currency,
       email: email || req.user.email,
       amountInKobo: amountInSubunits,
+      platformFeeInKobo: Math.round(platformFee * 100),
+      feeRate: getPlatformFeeRate(),
       paymentProvider: "paystack"
     });
 
-    // Save payment reference on project for tracking & resumability
     project.paymentReference = paymentReference;
     await project.save();
 
-    // Initialize Paystack transaction with House subaccount split & fee
     const paystackResponse = await axios.post(
       "https://api.paystack.co/transaction/initialize",
       {
@@ -811,110 +895,75 @@ console.log("received!");
     });
   }
 };
-//completed Order
 
-export const completeOrder = async (req, res) => {
+// completed Order
+// CHANGED: this no longer creates orders. Orders are created automatically when
+// the payment is confirmed (verifyPayment / the Paystack webhook), together with
+// the ledger entry, so they exist even if the customer closes the tab.
+// This is now a read-only lookup for the payment-success page:
+// GET /order/reference/:paymentReference
+export const completedOrder = async (req, res) => {
   try {
 
-    const { paymentReference } = req.body;
+    const { paymentReference } = req.params;
 
-    // Find checkout session
+    if (!paymentReference) {
+      return res.status(400).json({
+        success: false,
+        message: "Payment reference is required"
+      });
+    }
+
     const session = await CheckoutSession.findOne({ paymentReference });
 
-    if (!session) {
-      return res.status(404).json({ message: "Session not found" });
+    if (!session || !session.preorderId) {
+      return res.status(404).json({
+        success: false,
+        message: "Payment session not found"
+      });
     }
 
-    // Get preorder
-    const preorder = await PreOrder.findById(session.preorderId);
+    // only the buyer can look up their orders
+    const preorder = await PreOrder.findById(session.preorderId).select("buyerId");
 
     if (!preorder) {
-      return res.status(404).json({ message: "PreOrder not found" });
-    }
-
-    // Get checkout details
-    const checkoutDetails = await CheckoutDetails.findOne({
-      preorderId: preorder._id
-    });
-
-    if (!checkoutDetails) {
-      return res.status(404).json({ message: "Checkout details not found" });
-    }
-
-    // GROUP ITEMS BY SELLER
-    const sellerItemsMap = {};
-
-    preorder.items.forEach((item) => {
-      const sellerId = item.sellerId.toString();
-
-      if (!sellerItemsMap[sellerId]) {
-        sellerItemsMap[sellerId] = [];
-      }
-
-      sellerItemsMap[sellerId].push(item);
-    });
-
-    const createdOrders = [];
-
-    // CREATE ONE ORDER PER SELLER
-    for (const sellerId in sellerItemsMap) {
-
-      const items = sellerItemsMap[sellerId];
-
-      // Calculate total for this seller
-      const sellerTotal = items.reduce((sum, item) => {
-        return sum + item.price * item.quantity;
-      }, 0);
-
-      const order = await Order.create({
-        buyerId: preorder.buyerId,
-        sellerId: sellerId,
-
-        items: items,
-
-        shippingAddress: checkoutDetails.shippingAddress,
-
-        paymentProvider: checkoutDetails.paymentInfo.provider,
-        paymentType: checkoutDetails.paymentInfo.type,
-
-        paymentReference: paymentReference,
-
-        totalAmount: sellerTotal,
-        currency: preorder.currency,
-
-        paymentStatus: "paid",
-        paidAt: new Date(),
-
-        orderStatus: "processing"
+      return res.status(404).json({
+        success: false,
+        message: "PreOrder not found"
       });
-
-      createdOrders.push(order);
     }
 
-    return res.status(201).json({
+    if (String(preorder.buyerId) !== String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not allowed to view these orders"
+      });
+    }
+
+    if (session.paymentStatus !== "success") {
+      return res.status(409).json({
+        success: false,
+        message: "Payment has not been confirmed yet"
+      });
+    }
+
+    const orders = await Order.find({ preorderId: session.preorderId })
+      .sort({ createdAt: 1 });
+
+    // paid, but the order is not created yet: verify/webhook is still working
+    // on it (or will retry), so ask the client to check again shortly
+    if (orders.length === 0) {
+      return res.status(202).json({
+        success: true,
+        message: "Payment confirmed. Your order is being finalised.",
+        orders: []
+      });
+    }
+
+    return res.status(200).json({
       success: true,
-      message: "Orders created successfully",
-      orders: createdOrders
+      orders
     });
-    await createNotification({
-    recipientId: house.houseId,
-
-    type: "order_placed",
-
-    title: `New order for ${product.name}`,
-
-    body: `You received a new order for ${product.name}`,
-
-    meta: {
-        orderId: order._id,
-        productId: product._id,
-        productName: product.name,
-        amount: order.amount,
-        currency: order.currency
-    },
-
-    actionUrl: "/products"
-});
 
   } catch (err) {
 
@@ -1138,4 +1187,3 @@ export const getOrderById = async (req, res) => {
     });
   }
 };
-
