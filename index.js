@@ -41,7 +41,7 @@ import tapeMeasurementRoute from "./routes/tapeMeasurement.js";
 import  notificationRoute from "./routes/notifications.js";
 import bankRoute from "./routes/bankList.js";
 import collectionRoute from "./routes/houseCollection.js";
-
+import ledgerRoute from "./routes/ledger.js";
 
 
 dotenv.config();
@@ -229,6 +229,7 @@ app.use("/api/", tapeMeasurementRoute);
 app.use("/api/", notificationRoute);
 app.use("/api/", bankRoute);
 app.use("/api/", collectionRoute);
+app.use("/api/", ledgerRoute);
 
 
 app.use((req, res) => {
