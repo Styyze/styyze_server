@@ -12,7 +12,7 @@ export const approveSeller = async (req, res) => {
   let house;
 
   try {
-    const userId="6aef22431e125426b9dc5550";
+    const userId="6a78b3889abf08ea030ce784";
     //const adminId = req.user?.id;
     const adminId= "6add12f0c5e94f07783ac7d8";
 

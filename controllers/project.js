@@ -413,7 +413,8 @@ export const updateProjectStatus = async (
 
         if(!project){
             return res.status(404).json({
-                message:"Project not found"
+                message:"Project not found",
+                data:[]
             });
         }
 
