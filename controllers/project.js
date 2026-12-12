@@ -3,6 +3,7 @@ import PriceList from "../models/PriceList.js";
 import Product from "../models/Product.js";
 import Quote from "../models/Quote.js";
 import User from '../models/Users.js';
+import House from "../models/House.js";
 
 import {createNotification } from './notificationServices.js';
 
@@ -394,79 +395,57 @@ const allowedTransitions = {
 
     delivered: []
 };
-export const updateProjectStatus = async (
-    req,
-    res,
-    next
-) => {
+export const updateProjectStatus = async (req, res, next) => {
+  try {
+    const { status: newStatus } = req.body;
 
-    try {
+    const project = await Project.findOne({
+      _id: req.params.projectId,
+      houseId: req.user.id,
+    });
 
-        const { status:newStatus } = req.body;
-
-
-        const project = await Project.findOne({
-            _id:req.params.id,
-            houseId:req.userId
-        });
-
-
-        if(!project){
-            return res.status(404).json({
-                message:"Project not found",
-                data:[]
-            });
-        }
-
-
-
-        const allowed =
-            allowedTransitions[project.status];
-
-
-        if(!allowed.includes(newStatus)){
-
-            return res.status(400).json({
-                message:
-                `Cannot move project from ${project.status} to ${newStatus}`
-            });
-
-        }
-        project.status = newStatus;
-
-await project.save();
-
-        res.json({
-            success:true,
-            project
-        });
-// send notification
-await createNotification({
-    recipientId: project.userId,
-
-    type: "project_update",
-
-    title: `Your ${project.garmentType} project is now ${status}`,
-
-    body: `Your project status has changed to ${status}`,
-
-    meta: {
-        projectId: project._id,
-        houseId: house._id,
-        houseName: house.name,
-        garmentType: project.garmentType,
-        status
-    },
-
-    actionUrl: `/profile/${project.userId}/orders`
-});
-
-    } catch(error){
-
-        next(error);
-
+    if (!project) {
+      return res.status(200).json({
+        message: "Project not found",
+        data: [],
+      });
     }
 
+    const allowed = allowedTransitions[project.status] || [];
+
+    if (!allowed.includes(newStatus)) {
+      return res.status(400).json({
+        message: `Cannot move project from ${project.status} to ${newStatus}`,
+      });
+    }
+
+    project.status = newStatus;
+    await project.save();
+
+    const house = await House.findById(project.houseId);
+
+    await createNotification({
+      recipientId: project.userId,
+      type: "project_update",
+      title: `Your ${project.garmentType} project is now ${newStatus}`,
+      body: `Your project status has changed to ${newStatus}`,
+      meta: {
+        projectId: project._id,
+        houseId: house?._id,
+        houseName: house?.name,
+        garmentType: project.garmentType,
+        status: newStatus,
+      },
+      actionUrl: `/profile/${project.userId}/orders`,
+    });
+
+    return res.json({
+      success: true,
+      project,
+    });
+  } catch (error) {
+    next(error);
+  }
 };
 
 export const respondToQuote = async ( req, res,next)=>{
