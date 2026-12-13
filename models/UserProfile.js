@@ -43,6 +43,15 @@ const UserProfileSchema = new mongoose.Schema({
   type: Boolean,
   default: false
 },
+ isHouse: {
+  type: Boolean,
+  default: false
+},
+role: {
+    type: String,
+    enum: ['buyer', 'seller', 'admin'],
+    default: 'buyer'
+  },
   joinedAt: {
     type: String,
   },
