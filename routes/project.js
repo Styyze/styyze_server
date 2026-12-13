@@ -7,7 +7,7 @@ const router = express.Router();
 
 
 router.post('/projects', protect, createProject);
-router.post('/projects/:projectId/status', protect, updateProjectStatus);
+router.patch('/projects/:projectId/status', protect, updateProjectStatus);
 router.get('/get/house/projects', protect, getHouseProjects);
 router.get("/projects/:projectId", protect, getProjectById);
 router.get("/projects", protect, getCustomerProjects);
