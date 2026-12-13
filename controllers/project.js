@@ -398,10 +398,10 @@ const allowedTransitions = {
 export const updateProjectStatus = async (req, res, next) => {
   try {
     const { status: newStatus } = req.body;
-
+const houseId= req.user.id;
     const project = await Project.findOne({
       _id: req.params.projectId,
-      houseId: req.user.id,
+      houseId: houseId,
     });
 
     if (!project) {
@@ -425,7 +425,7 @@ export const updateProjectStatus = async (req, res, next) => {
     const house = await House.findById(project.houseId);
 
     await createNotification({
-      recipientId: project.userId,
+      recipientId: houseId,
       type: "project_update",
       title: `Your ${project.garmentType} project is now ${newStatus}`,
       body: `Your project status has changed to ${newStatus}`,
@@ -445,6 +445,7 @@ export const updateProjectStatus = async (req, res, next) => {
     });
   } catch (error) {
     next(error);
+    console.log("status error", error);
   }
 };
 
