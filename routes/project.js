@@ -13,4 +13,4 @@ router.get("/projects/:projectId", protect, getProjectById);
 router.get("/projects", protect, getCustomerProjects);
 
 
-export default router
+export default router 

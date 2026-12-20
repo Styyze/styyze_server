@@ -60,7 +60,23 @@ const ledgerSchema = new mongoose.Schema(
       unique: true,
       trim: true,
     },
+vendorAmount: {
+  type: Number,
+  required: false,
+  default: 0
+},
 
+subtotal: {
+  type: Number,
+  required: false,
+  default: 0
+},
+
+paystackFeeMarkup: {
+  type: Number,
+  required: false,
+  default: 0
+},
    
     settledAt: {
       type: Date,

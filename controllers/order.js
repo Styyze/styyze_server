@@ -17,8 +17,106 @@ import Quote from '../models/Quote.js';
 const getPlatformFeeRate = () =>
   Number(process.env.PAYSTACK_PLATFORM_PERCENTAGE_CHARGE || 0.07);
 
-const calculatePlatformFee = (house, amount) => {
-  return Math.round(amount * getPlatformFeeRate() * 100) / 100;
+// Convert naira to kobo
+const toKobo = (amount) =>
+  Math.round(Number(amount) * 100);
+
+// Paystack Nigeria local transaction fees
+const PAYSTACK_FEE_RATE = 0.015;
+const PAYSTACK_FLAT_FEE_KOBO = 10000; // ₦100
+const PAYSTACK_FEE_CAP_KOBO = 200000; // ₦2,000
+const PAYSTACK_FLAT_FEE_THRESHOLD_KOBO = 250000; // ₦2,500
+
+/**
+ * Calculates the customer checkout amount after accounting
+ * for Paystack transaction charges.
+ *
+ * Tier 1: Below ₦2,500: 1.5%
+ * Tier 2: 1.5% + ₦100
+ * Tier 3: Maximum Paystack fee of ₦2,000
+ *
+ * All calculations are performed in kobo.
+ */
+const calculatePaystackCheckout = (subtotalInKobo) => {
+
+  const grossUp = (flatFeeInKobo) => {
+    return Math.ceil(
+      (subtotalInKobo + flatFeeInKobo) /
+      (1 - PAYSTACK_FEE_RATE)
+    ) + 1; // Additional 1 kobo rounding buffer
+  };
+
+  // First check whether the ₦100 flat fee is waived.
+  const tier1Amount = grossUp(0);
+
+  if (tier1Amount < PAYSTACK_FLAT_FEE_THRESHOLD_KOBO) {
+    return {
+      checkoutAmountInKobo: tier1Amount,
+      tier: 1
+    };
+  }
+
+  // Calculate with 1.5% + ₦100.
+  const tier2Amount = grossUp(PAYSTACK_FLAT_FEE_KOBO);
+
+  const estimatedPaystackFee =
+    (tier2Amount * PAYSTACK_FEE_RATE) +
+    PAYSTACK_FLAT_FEE_KOBO;
+
+  // If the processing fee reaches the cap, use the capped formula.
+  if (estimatedPaystackFee >= PAYSTACK_FEE_CAP_KOBO) {
+    return {
+      checkoutAmountInKobo:
+        subtotalInKobo + PAYSTACK_FEE_CAP_KOBO,
+      tier: 3
+    };
+  }
+
+  return {
+    checkoutAmountInKobo: tier2Amount,
+    tier: 2
+  };
+};
+
+
+/**
+ * Complete Styyze payment calculation.
+ *
+ * vendorAmount = Original vendor/project amount
+ * platformFee = 7% of vendorAmount
+ * subtotal = vendorAmount + platformFee
+ * checkoutAmount = subtotal + Paystack processing fee
+ */
+const calculateStyyzePayment = (vendorAmount) => {
+
+  const vendorAmountInKobo = toKobo(vendorAmount);
+
+  const platformFeeInKobo = Math.round(
+    vendorAmountInKobo * getPlatformFeeRate()
+  );
+
+  const subtotalInKobo =
+    vendorAmountInKobo + platformFeeInKobo;
+
+  const {
+    checkoutAmountInKobo,
+    tier
+  } = calculatePaystackCheckout(subtotalInKobo);
+
+  return {
+    vendorAmountInKobo,
+    platformFeeInKobo,
+    subtotalInKobo,
+    checkoutAmountInKobo,
+
+    // This is the additional amount collected to cover Paystack.
+    paystackFeeMarkupInKobo:
+      checkoutAmountInKobo - subtotalInKobo,
+
+    paystackFeeTier: tier,
+
+    feeRate: getPlatformFeeRate()
+  };
 };
 
 
@@ -676,50 +774,98 @@ export const initiateCheckout = async (req, res) => {
       await preorder.save();
     }
 
-    const paymentReference = crypto.randomUUID();
-    const customerEmail = email || req.user.email;
-    const amountInKobo = Math.round(preorder.totalAmount * 100);
-    const platformFee = calculatePlatformFee(house, preorder.totalAmount);
+   const paymentReference = crypto.randomUUID();
+const customerEmail = email || req.user.email;
+
+// This fee schedule is for Nigerian local NGN transactions.
+if (preorder.currency !== "NGN") {
+  return res.status(400).json({
+    success: false,
+    message: "This Paystack fee calculation currently supports NGN payments only."
+  });
+}
+
+// Calculate vendor price, platform fee and Paystack markup.
+const paymentCalculation = calculateStyyzePayment(
+  preorder.totalAmount
+);
+
+const {
+  vendorAmountInKobo,
+  platformFeeInKobo,
+  subtotalInKobo,
+  checkoutAmountInKobo,
+  paystackFeeMarkupInKobo,
+  paystackFeeTier,
+  feeRate
+} = paymentCalculation;
 
     const session = await CheckoutSession.create({
-      preorderId,
-      houseId: house._id,
-      paymentReference,
-      paymentStatus: "pending",
-      currency: preorder.currency,
-      email: customerEmail,
-      amountInKobo,
-      platformFeeInKobo: Math.round(platformFee * 100),
-      feeRate: getPlatformFeeRate(),
-      paymentProvider: "paystack"
-    });
+  preorderId,
+  houseId: house._id,
+  paymentReference,
+  paymentStatus: "pending",
+  currency: preorder.currency,
+  email: customerEmail,
+
+  // Actual amount customer will pay
+  amountInKobo: checkoutAmountInKobo,
+
+  // Financial breakdown
+  vendorAmountInKobo,
+  subtotalInKobo,
+  platformFeeInKobo,
+  paystackFeeMarkupInKobo,
+  paystackFeeTier,
+
+  feeRate,
+  paymentProvider: "paystack"
+});
 
     // Initialize Paystack transaction
     const paystackResponse = await axios.post(
-      "https://api.paystack.co/transaction/initialize",
-      {
-        email: customerEmail,
-        amount: amountInKobo,
-        currency: preorder.currency,
-        reference: paymentReference,
-        subaccount: house.subaccountCode,
-        transaction_charge: Math.round(platformFee * 100),
-        bearer: "subaccount",
-        metadata: {
-          type: "order",
-          preorderId: preorder._id.toString(),
-          houseId: house._id.toString(),
-          buyerId: buyerId.toString()
-        },
-        callback_url: `${process.env.FRONTEND_URL || "https://styyze.vercel.app"}/marketplace/payment-success?type=order&preorderId=${preorder._id}`
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-          "Content-Type": "application/json"
-        }
-      }
-    );
+  "https://api.paystack.co/transaction/initialize",
+  {
+    email: customerEmail,
+
+    // Customer pays the complete amount.
+    amount: checkoutAmountInKobo,
+
+    currency: preorder.currency,
+    reference: paymentReference,
+
+    subaccount: house.subaccountCode,
+
+    // Styyze receives its 7% platform fee.
+    transaction_charge: platformFeeInKobo,
+
+    // House bears the Paystack processing fee,
+    // which is covered by the additional checkout markup.
+    bearer: "subaccount",
+
+    metadata: {
+      type: "order",
+      preorderId: preorder._id.toString(),
+      houseId: house._id.toString(),
+      buyerId: buyerId.toString(),
+
+      vendorAmountInKobo,
+      subtotalInKobo,
+      platformFeeInKobo,
+      paystackFeeMarkupInKobo,
+      paystackFeeTier
+    },
+
+    callback_url: `${process.env.FRONTEND_URL || "https://styyze.vercel.app"}/marketplace/payment-success?type=order&preorderId=${preorder._id}`
+  },
+  {
+    headers: {
+      Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+      "Content-Type": "application/json"
+    }
+  }
+);
+
 
     const { authorization_url, access_code } = paystackResponse.data.data;
 
@@ -827,53 +973,95 @@ export const initiateProjectPayment = async (req, res) => {
     }
 
     const paymentReference = crypto.randomUUID();
-    const platformFee = calculatePlatformFee(house, amount);
-    const amountInSubunits = Math.round(amount * 100);
 
+if (currency !== "NGN") {
+  return res.status(400).json({
+    success: false,
+    message: "This Paystack fee calculation currently supports NGN payments only."
+  });
+}
+
+const paymentCalculation = calculateStyyzePayment(amount);
+
+const {
+  vendorAmountInKobo,
+  platformFeeInKobo,
+  subtotalInKobo,
+  checkoutAmountInKobo,
+  paystackFeeMarkupInKobo,
+  paystackFeeTier,
+  feeRate
+} = paymentCalculation;
     // Create checkout session for verification mapping
     // CHANGED: stores the House and fee for the ledger (totalAmount is not a field
     // on CheckoutSession, so it is no longer passed)
-    const session = await CheckoutSession.create({
-      projectId,
-      houseId: house._id,
-      paymentReference,
-      paymentStatus: "pending",
-      currency: currency,
-      email: email || req.user.email,
-      amountInKobo: amountInSubunits,
-      platformFeeInKobo: Math.round(platformFee * 100),
-      feeRate: getPlatformFeeRate(),
-      paymentProvider: "paystack"
-    });
+   const session = await CheckoutSession.create({
+  projectId,
+  houseId: house._id,
+  paymentReference,
+  paymentStatus: "pending",
+  currency,
+  email: email || req.user.email,
+
+  // Customer's final checkout amount
+  amountInKobo: checkoutAmountInKobo,
+
+  // Payment breakdown
+  vendorAmountInKobo,
+  subtotalInKobo,
+  platformFeeInKobo,
+  paystackFeeMarkupInKobo,
+  paystackFeeTier,
+
+  feeRate,
+  paymentProvider: "paystack"
+});
 
     project.paymentReference = paymentReference;
     await project.save();
 
     const paystackResponse = await axios.post(
-      "https://api.paystack.co/transaction/initialize",
-      {
-        email: email || req.user.email,
-        amount: amountInSubunits,
-        currency: currency,
-        reference: paymentReference,
-        subaccount: house.subaccountCode,
-        transaction_charge: Math.round(platformFee * 100),
-        bearer: "subaccount",
-        metadata: {
-          type: "project",
-          projectId: project._id.toString(),
-          houseId: house._id.toString(),
-          customerId: buyerId.toString()
-        },
-        callback_url: `${process.env.FRONTEND_URL || "https://styyze.vercel.app"}/marketplace/payment-success?type=project&projectId=${project._id}`
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-          "Content-Type": "application/json"
-        }
-      }
-    );
+  "https://api.paystack.co/transaction/initialize",
+  {
+    email: email || req.user.email,
+
+    // Final amount including 7% platform fee and Paystack fee.
+    amount: checkoutAmountInKobo,
+
+    currency,
+    reference: paymentReference,
+
+    subaccount: house.subaccountCode,
+
+    // Styyze's 7% platform fee.
+    transaction_charge: platformFeeInKobo,
+
+    // The House bears Paystack's processing fee.
+    bearer: "subaccount",
+
+    metadata: {
+      type: "project",
+      projectId: project._id.toString(),
+      houseId: house._id.toString(),
+      customerId: buyerId.toString(),
+
+      vendorAmountInKobo,
+      subtotalInKobo,
+      platformFeeInKobo,
+      paystackFeeMarkupInKobo,
+      paystackFeeTier
+    },
+
+    callback_url: `${process.env.FRONTEND_URL || "https://styyze.vercel.app"}/marketplace/payment-success?type=project&projectId=${project._id}`
+  },
+  {
+    headers: {
+      Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+      "Content-Type": "application/json"
+    }
+  }
+);
+
 
     const { authorization_url, access_code } = paystackResponse.data.data;
 
