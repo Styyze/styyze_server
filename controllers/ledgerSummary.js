@@ -21,21 +21,22 @@ const startOfMonthWAT = (now = new Date()) => {
 export const getLedgerSummary = async (req, res, next) => {
     try {
 
-        const { id } = req.params;
+        const { houseId } = req.params;
 
-        if (!mongoose.isValidObjectId(id)) {
+        if (!mongoose.isValidObjectId(houseId)) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid house id"
             });
         }
 
-        const house = await House.findById(id).select("ownerId");
+        const house = await House.findById(houseId).select("ownerId");
 
         if (!house) {
-            return res.status(404).json({
-                success: false,
-                message: "House not found"
+            return res.status(200).json({
+                success: true,
+                message: "House not found",
+                data:[]
             });
         }
 
@@ -52,7 +53,7 @@ export const getLedgerSummary = async (req, res, next) => {
         const [totals] = await Ledger.aggregate([
             {
                 $match: {
-                    houseId: new mongoose.Types.ObjectId(id)
+                    houseId: new mongoose.Types.ObjectId(houseId)
                 }
             },
             {

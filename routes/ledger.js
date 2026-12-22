@@ -9,6 +9,6 @@ const router = express.Router();
 
 
 
-router.get( "/house/ledger/summary", protect, getLedgerSummary);
+router.get( "/house/:houseId/ledger/summary", protect, getLedgerSummary);
 
 export default router;
