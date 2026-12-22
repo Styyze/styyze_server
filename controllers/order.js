@@ -869,15 +869,30 @@ const {
 
     const { authorization_url, access_code } = paystackResponse.data.data;
 
-    return res.json({
-      success: true,
-      data: {
-        session,
-        authorization_url,
-        access_code,
-        reference: paymentReference
-      }
-    });
+    return res.status(200).json({
+  success: true,
+  message: "Checkout initialized successfully",
+
+  data: {
+    reference: session.paymentReference,
+    authorizationUrl: paystackResponse.data.data.authorization_url,
+
+    paymentBreakdown: {
+      subtotal: session.subtotalInKobo / 100,
+
+      platformFee:
+        session.platformFeeInKobo / 100,
+
+      paystackCharges:
+        session.paystackFeeMarkupInKobo / 100,
+
+      totalAmount:
+        session.amountInKobo / 100,
+
+      currency: session.currency
+    }
+  }
+});
 
   } catch (error) {
     console.error(error?.response?.data || error.message);
@@ -1065,15 +1080,31 @@ const {
 
     const { authorization_url, access_code } = paystackResponse.data.data;
 
-    return res.json({
-      success: true,
-      data: {
-        session,
-        authorization_url,
-        access_code,
-        reference: paymentReference
-      }
-    });
+    return res.status(200).json({
+  success: true,
+  message: "Checkout initialized successfully",
+
+  data: {
+    reference: session.paymentReference,
+    authorizationUrl: paystackResponse.data.data.authorization_url,
+
+    paymentBreakdown: {
+      subtotal: session.subtotalInKobo / 100,
+
+      platformFee:
+        session.platformFeeInKobo / 100,
+
+      paystackCharges:
+        session.paystackFeeMarkupInKobo / 100,
+
+      totalAmount:
+        session.amountInKobo / 100,
+
+      currency: session.currency
+    }
+  }
+});
+
 
   } catch (error) {
     console.error("Project payment initialization error:", error?.response?.data || error.message);
