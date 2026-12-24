@@ -433,7 +433,6 @@ export const getCheckoutData = asyncHandler(async (req, res) => {
 // getPreOrderById
 export const getPreOrderById = async (req, res) => {
   try {
-
     const { preorderId } = req.params;
 
     // Validate ObjectId
@@ -455,22 +454,50 @@ export const getPreOrderById = async (req, res) => {
       });
     }
 
+    const currency = (preorder.currency || "NGN").toUpperCase();
+
+    let paymentBreakdown = null;
+
+    // Calculate payment breakdown for NGN transactions
+    if (currency === "NGN") {
+      const {
+        vendorAmountInKobo,
+        platformFeeInKobo,
+        checkoutAmountInKobo,
+        paystackFeeMarkupInKobo,
+        paystackFeeTier,
+        feeRate
+      } = calculateStyyzePayment(preorder.totalAmount);
+
+      paymentBreakdown = {
+        subtotal: vendorAmountInKobo / 100,
+        platformFee: platformFeeInKobo / 100,
+        paystackCharges: paystackFeeMarkupInKobo / 100,
+        totalAmount: checkoutAmountInKobo / 100,
+        currency,
+        paystackFeeTier,
+        feeRate
+      };
+    }
+
     return res.status(200).json({
       success: true,
-      data: preorder
+      data: {
+        ...preorder.toObject(),
+        paymentBreakdown
+      }
     });
 
   } catch (error) {
-
     console.error("Get PreOrder Error:", error);
 
     return res.status(500).json({
       success: false,
       message: error.message
     });
-
   }
 };
+
 // buy now create pre-order
 export const createBuyNowPreOrder = async (req, res) => {
   try {
