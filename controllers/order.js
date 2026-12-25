@@ -400,8 +400,14 @@ export const getOrdersByBuyerId = async (req, res) => {
 export const getCheckoutData = asyncHandler(async (req, res) => {
 
   const { preorderId } = req.params;
-  // fetch preorder using preorderId
-  // fetch checkoutDetails using buyerId
+
+  // Validate preorderId
+  if (!mongoose.Types.ObjectId.isValid(preorderId)) {
+    res.status(400);
+    throw new Error("Invalid preorderId");
+  }
+
+  // Fetch preorder and checkout details
   const [preorder, checkoutDetails] = await Promise.all([
 
     PreOrder.findById(preorderId),
@@ -412,11 +418,39 @@ export const getCheckoutData = asyncHandler(async (req, res) => {
 
   ]);
 
-  // preorder not found
+  // Preorder not found
   if (!preorder) {
-  res.status(404);
-  throw new Error('Preorder not found');
-}
+    res.status(404);
+    throw new Error("Preorder not found");
+  }
+
+  // Calculate payment breakdown
+  const currency = (preorder.currency || "NGN").toUpperCase();
+
+  let paymentBreakdown = null;
+
+  if (currency === "NGN") {
+
+    const {
+      vendorAmountInKobo,
+      platformFeeInKobo,
+      checkoutAmountInKobo,
+      paystackFeeMarkupInKobo,
+      paystackFeeTier,
+      feeRate
+    } = calculateStyyzePayment(preorder.totalAmount);
+
+    paymentBreakdown = {
+      subtotal: vendorAmountInKobo / 100,
+      platformFee: platformFeeInKobo / 100,
+      paystackCharges: paystackFeeMarkupInKobo / 100,
+      totalAmount: checkoutAmountInKobo / 100,
+      currency,
+      paystackFeeTier,
+      feeRate
+    };
+
+  }
 
   res.status(200).json({
 
@@ -424,11 +458,14 @@ export const getCheckoutData = asyncHandler(async (req, res) => {
 
     preorder,
 
-    checkoutDetails
+    checkoutDetails,
+
+    paymentBreakdown
 
   });
 
 });
+
 
 // getPreOrderById
 export const getPreOrderById = async (req, res) => {
